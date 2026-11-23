@@ -3,12 +3,16 @@ package com.pradeep.gallery.data
 import android.content.ContentResolver
 import android.content.ContentUris
 import android.content.Context
+import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Bundle
 import android.provider.MediaStore
+import android.util.Size
 import androidx.exifinterface.media.ExifInterface
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import kotlin.coroutines.coroutineContext
 import java.security.MessageDigest
 
 data class MediaItem(
@@ -148,6 +152,54 @@ object MediaRepo {
         } catch (_: Exception) {
             null
         }
+    }
+
+    /**
+     * Near-duplicates (resized, re-compressed, re-saved copies, bursts) via a 64-bit difference hash of a
+     * small thumbnail. Photos whose hashes differ by at most [maxDistance] bits end up in the same group.
+     */
+    suspend fun findSimilar(ctx: Context, items: List<MediaItem>, maxDistance: Int = 5): List<List<MediaItem>> =
+        withContext(Dispatchers.IO) {
+            val photos = items.filter { !it.isVideo }
+            val hashes = LongArray(photos.size)
+            val ok = BooleanArray(photos.size)
+            photos.forEachIndexed { i, m ->
+                coroutineContext.ensureActive()
+                dHash(ctx, m.uri)?.let { hashes[i] = it; ok[i] = true }
+            }
+            val parent = IntArray(photos.size) { it }
+            fun find(x: Int): Int {
+                var r = x
+                while (parent[r] != r) { parent[r] = parent[parent[r]]; r = parent[r] }
+                return r
+            }
+            for (i in photos.indices) {
+                if (!ok[i]) continue
+                coroutineContext.ensureActive()
+                for (j in i + 1 until photos.size) {
+                    if (ok[j] && java.lang.Long.bitCount(hashes[i] xor hashes[j]) <= maxDistance) {
+                        parent[find(j)] = find(i)
+                    }
+                }
+            }
+            photos.indices.filter { ok[it] }
+                .groupBy { find(it) }
+                .values.filter { it.size > 1 }
+                .map { g -> g.map { photos[it] }.sortedByDescending { it.size } }
+                .sortedByDescending { it.size }
+        }
+
+    private fun dHash(ctx: Context, uri: Uri): Long? = try {
+        val thumb = ctx.contentResolver.loadThumbnail(uri, Size(96, 96), null)
+        val small = Bitmap.createScaledBitmap(thumb, 9, 8, true)
+        fun lum(px: Int) = ((px shr 16) and 0xFF) * 299 + ((px shr 8) and 0xFF) * 587 + (px and 0xFF) * 114
+        var h = 0L
+        for (y in 0 until 8) for (x in 0 until 8) {
+            h = (h shl 1) or (if (lum(small.getPixel(x, y)) > lum(small.getPixel(x + 1, y))) 1L else 0L)
+        }
+        h
+    } catch (_: Exception) {
+        null
     }
 
     data class GeoItem(val item: MediaItem, val lat: Double, val lon: Double)

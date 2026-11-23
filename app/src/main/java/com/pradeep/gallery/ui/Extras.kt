@@ -23,6 +23,7 @@ import androidx.compose.material.icons.filled.RestoreFromTrash
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -110,12 +111,15 @@ fun TrashScreen(vm: GalleryViewModel, actions: MediaActions, onBack: () -> Unit)
 fun DuplicatesScreen(vm: GalleryViewModel, actions: MediaActions, onBack: () -> Unit) {
     val ctx = LocalContext.current
     val items by vm.items.collectAsStateWithLifecycle()
+    var similar by remember { mutableStateOf(false) }
     var groups by remember { mutableStateOf<List<List<MediaItem>>?>(null) }
     var selected by remember { mutableStateOf<Set<Long>>(emptySet()) }
-    LaunchedEffect(Unit) {
-        val found = MediaRepo.findDuplicates(ctx, items)
+    // Re-runs when the mode changes and whenever the library changes (e.g. after deleting).
+    LaunchedEffect(similar, items) {
+        groups = null
+        val found = if (similar) MediaRepo.findSimilar(ctx, items) else MediaRepo.findDuplicates(ctx, items)
         groups = found
-        // Default: keep the first of every group, select the rest for deletion.
+        // Default: keep the first (for similar: the largest file) of every group, select the rest.
         selected = found.flatMap { it.drop(1) }.map { it.id }.toSet()
     }
     BackHandler { onBack() }
@@ -125,17 +129,31 @@ fun DuplicatesScreen(vm: GalleryViewModel, actions: MediaActions, onBack: () -> 
             title = { Text("Duplicates") },
             navigationIcon = { IconButton(onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") } },
         )
+        Row(Modifier.padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilterChip(!similar, { similar = false }, { Text("Exact copies") })
+            FilterChip(similar, { similar = true }, { Text("Similar photos") })
+        }
         val g = groups
         when {
-            g == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text("Scanning…") }
-            g.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text("No duplicates found") }
+            g == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Text(if (similar) "Comparing ${items.count { !it.isVideo }} photos…" else "Scanning ${items.size} items…")
+            }
+            g.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Text(
+                    if (similar) "No similar photos found" else "No exact copies found.\nTry \"Similar photos\" for resized or re-saved copies.",
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                )
+            }
             else -> {
                 LazyColumn(Modifier.weight(1f), contentPadding = androidx.compose.foundation.layout.PaddingValues(12.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp)) {
                     items(g) { group ->
                         Column {
-                            Text("${group.size} copies · ${Formatter.formatFileSize(ctx, group.first().size)} each",
-                                style = MaterialTheme.typography.labelLarge)
+                            Text(
+                                if (similar) "${group.size} similar photos"
+                                else "${group.size} copies · ${Formatter.formatFileSize(ctx, group.first().size)} each",
+                                style = MaterialTheme.typography.labelLarge,
+                            )
                             Row(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 group.forEach { m ->
                                     Box(Modifier.size(88.dp).clickable {
@@ -152,9 +170,7 @@ fun DuplicatesScreen(vm: GalleryViewModel, actions: MediaActions, onBack: () -> 
                 Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text("${doomed.size} selected · frees ${Formatter.formatFileSize(ctx, doomed.sumOf { it.size })}",
                         Modifier.weight(1f))
-                    Button({ actions.trash(doomed) { selected = emptySet(); groups = null
-                        // rescan after items refresh
-                    } }, enabled = doomed.isNotEmpty()) {
+                    Button({ actions.trash(doomed) { selected = emptySet() } }, enabled = doomed.isNotEmpty()) {
                         Icon(Icons.Filled.Delete, null); Spacer(Modifier.width(6.dp)); Text("Delete")
                     }
                 }
