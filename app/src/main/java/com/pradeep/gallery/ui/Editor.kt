@@ -1,5 +1,6 @@
 package com.pradeep.gallery.ui
 
+import android.app.Activity
 import android.content.ContentValues
 import android.content.Context
 import android.graphics.Bitmap
@@ -9,6 +10,11 @@ import android.net.Uri
 import android.provider.MediaStore
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.IntentSenderRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import coil.imageLoader
+import androidx.compose.material3.AlertDialog
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.horizontalScroll
@@ -93,14 +99,36 @@ private fun transform(src: Bitmap, rot: Int, flip: Boolean): Bitmap {
     return Bitmap.createBitmap(src, 0, 0, src.width, src.height, m, true)
 }
 
-/** Writes the edited picture as a NEW file next to the library; the original is never touched. */
-private fun saveCopy(ctx: Context, item: MediaItem, rot: Int, flip: Boolean, crop: Crop): Boolean {
+private fun render(ctx: Context, item: MediaItem, rot: Int, flip: Boolean, crop: Crop): Bitmap {
     val t = transform(decode(ctx, item.uri, 6000), rot, flip)
     val x = (crop.l * t.width).roundToInt().coerceIn(0, t.width - 1)
     val y = (crop.t * t.height).roundToInt().coerceIn(0, t.height - 1)
     val w = ((crop.r - crop.l) * t.width).roundToInt().coerceIn(1, t.width - x)
     val h = ((crop.b - crop.t) * t.height).roundToInt().coerceIn(1, t.height - y)
-    val out = Bitmap.createBitmap(t, x, y, w, h)
+    return Bitmap.createBitmap(t, x, y, w, h)
+}
+
+/** Only JPEG and PNG can be overwritten in their own format. */
+private fun canReplace(item: MediaItem) = item.mime == "image/jpeg" || item.mime == "image/png"
+
+/** Overwrites the original file in place (the user already granted write access through the system dialog). */
+private fun overwrite(ctx: Context, item: MediaItem, rot: Int, flip: Boolean, crop: Crop): Boolean {
+    val out = render(ctx, item, rot, flip, crop)
+    val png = item.mime == "image/png"
+    return try {
+        ctx.contentResolver.openOutputStream(item.uri, "wt")?.use { s ->
+            out.compress(if (png) Bitmap.CompressFormat.PNG else Bitmap.CompressFormat.JPEG, 95, s)
+        } ?: return false
+        ctx.imageLoader.memoryCache?.clear()
+        true
+    } catch (_: Exception) {
+        false
+    }
+}
+
+/** Writes the edited picture as a NEW file next to the library; the original is never touched. */
+private fun saveCopy(ctx: Context, item: MediaItem, rot: Int, flip: Boolean, crop: Crop): Boolean {
+    val out = render(ctx, item, rot, flip, crop)
     val png = item.mime == "image/png"
     val name = item.name.substringBeforeLast('.') + "_edited_" + (System.currentTimeMillis() % 100000) + if (png) ".png" else ".jpg"
     val values = ContentValues().apply {
@@ -136,7 +164,39 @@ fun EditorScreen(item: MediaItem, onClose: () -> Unit, onSaved: () -> Unit) {
     var ratio by remember { mutableStateOf(Ratio.FREE) }
     var crop by remember { mutableStateOf(FULL) }
     var saving by remember { mutableStateOf(false) }
+    var askSave by remember { mutableStateOf(false) }
     BackHandler { onClose() }
+
+    fun finish(ok: Boolean, okMessage: String) {
+        saving = false
+        Toast.makeText(ctx, if (ok) okMessage else "Couldn't save", Toast.LENGTH_LONG).show()
+        if (ok) onSaved()
+    }
+    fun doCopy() {
+        saving = true
+        scope.launch {
+            val ok = withContext(Dispatchers.IO) { try { saveCopy(ctx, item, rot, flip, crop) } catch (_: Throwable) { false } }
+            finish(ok, "Saved a copy in Pictures/PinGallery Edits")
+        }
+    }
+    // Replacing needs the user's permission to modify the original; Android asks for it in its own dialog.
+    val writeLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { r ->
+        if (r.resultCode == Activity.RESULT_OK) {
+            saving = true
+            scope.launch {
+                val ok = withContext(Dispatchers.IO) { try { overwrite(ctx, item, rot, flip, crop) } catch (_: Throwable) { false } }
+                finish(ok, "Original replaced")
+            }
+        }
+    }
+    fun doReplace() {
+        try {
+            val sender = MediaStore.createWriteRequest(ctx.contentResolver, listOf(item.uri)).intentSender
+            writeLauncher.launch(IntentSenderRequest.Builder(sender).build())
+        } catch (_: Exception) {
+            Toast.makeText(ctx, "Can't modify this file", Toast.LENGTH_SHORT).show()
+        }
+    }
 
     val bmp = source
     val shown = remember(bmp, rot, flip) { bmp?.let { transform(it, rot, flip) } }
@@ -147,6 +207,27 @@ fun EditorScreen(item: MediaItem, onClose: () -> Unit, onSaved: () -> Unit) {
         return Crop((1 - fw) / 2, (1 - fh) / 2, (1 + fw) / 2, (1 + fh) / 2)
     }
 
+    if (askSave) {
+        val replaceable = canReplace(item)
+        AlertDialog(
+            onDismissRequest = { askSave = false },
+            title = { Text("Save edit") },
+            text = {
+                Text(
+                    if (replaceable) "Save as a new copy and keep the original, or replace the original? Replacing can't be undone and removes camera details (EXIF) from the file."
+                    else "Save as a new copy. Replacing isn't available for this file type, so the original stays as it is."
+                )
+            },
+            confirmButton = { TextButton({ askSave = false; doCopy() }) { Text("Save as copy") } },
+            dismissButton = {
+                Row {
+                    if (replaceable) TextButton({ askSave = false; doReplace() }) { Text("Replace original") }
+                    TextButton({ askSave = false }) { Text("Cancel") }
+                }
+            },
+        )
+    }
+
     Surface(Modifier.fillMaxSize(), color = Color.Black) {
         Column(Modifier.fillMaxSize()) {
             TopAppBar(
@@ -154,19 +235,9 @@ fun EditorScreen(item: MediaItem, onClose: () -> Unit, onSaved: () -> Unit) {
                 navigationIcon = { IconButton(onClose) { Icon(Icons.Filled.Close, "Cancel") } },
                 actions = {
                     TextButton(
-                        onClick = {
-                            saving = true
-                            scope.launch {
-                                val ok = withContext(Dispatchers.IO) {
-                                    try { saveCopy(ctx, item, rot, flip, crop) } catch (_: Throwable) { false }
-                                }
-                                saving = false
-                                Toast.makeText(ctx, if (ok) "Saved a copy in Pictures/PinGallery Edits" else "Couldn't save", Toast.LENGTH_LONG).show()
-                                if (ok) onSaved()
-                            }
-                        },
+                        onClick = { askSave = true },
                         enabled = shown != null && !saving,
-                    ) { Text(if (saving) "Saving…" else "Save copy") }
+                    ) { Text(if (saving) "Saving…" else "Save") }
                 },
             )
             Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
