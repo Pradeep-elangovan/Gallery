@@ -1,12 +1,16 @@
 package com.pradeep.gallery
 
 import android.app.Application
+import android.content.Context
 import android.database.ContentObserver
+import android.net.Uri
+import android.provider.OpenableColumns
 import android.os.Handler
 import android.os.Looper
 import android.provider.MediaStore
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.pradeep.gallery.data.AlbumPin
 import com.pradeep.gallery.data.Favorite
 import com.pradeep.gallery.data.MediaItem
 import com.pradeep.gallery.data.MediaRepo
@@ -34,6 +38,56 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
         dao.pins().stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
     val favorites: StateFlow<Set<Long>> =
         dao.favorites().map { it.toSet() }.stateIn(viewModelScope, SharingStarted.Eagerly, emptySet())
+
+    /** bucketId -> pinnedAt for albums pinned to the top of the Albums tab. */
+    val albumPins: StateFlow<Map<Long, Long>> =
+        dao.albumPins().map { l -> l.associate { it.bucketId to it.pinnedAt } }
+            .stateIn(viewModelScope, SharingStarted.Eagerly, emptyMap())
+
+    private val prefs = app.getSharedPreferences("settings", Context.MODE_PRIVATE)
+    private val _stripLocation = MutableStateFlow(prefs.getBoolean("strip_location", true))
+    val stripLocation: StateFlow<Boolean> = _stripLocation.asStateFlow()
+    /** How many pinned items to show before collapsing; 0 means show all. */
+    private val _pinnedLimit = MutableStateFlow(prefs.getInt("pinned_limit", 12))
+    val pinnedLimit: StateFlow<Int> = _pinnedLimit.asStateFlow()
+
+    fun setStripLocation(v: Boolean) { _stripLocation.value = v; prefs.edit().putBoolean("strip_location", v).apply() }
+    fun setPinnedLimit(v: Int) { _pinnedLimit.value = v; prefs.edit().putInt("pinned_limit", v).apply() }
+
+    /** A photo or video opened from another app ("Open with"); it has no MediaStore id, so id = -1. */
+    private val _external = MutableStateFlow<MediaItem?>(null)
+    val externalItem: StateFlow<MediaItem?> = _external.asStateFlow()
+
+    fun openExternal(uri: Uri, mimeHint: String?) {
+        val ctx = getApplication<Application>()
+        var name = uri.lastPathSegment ?: "Photo"
+        var size = 0L
+        try {
+            ctx.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { c ->
+                if (c.moveToFirst()) {
+                    c.getString(0)?.let { name = it }
+                    size = c.getLong(1)
+                }
+            }
+        } catch (_: Exception) {}
+        val mime = ctx.contentResolver.getType(uri) ?: mimeHint ?: "image/*"
+        _external.value = MediaItem(
+            id = -1L, uri = uri, name = name, mime = mime, isVideo = mime.startsWith("video"),
+            date = System.currentTimeMillis(), size = size, bucketId = 0L, bucket = "Opened from another app",
+            durationMs = 0L, width = 0, height = 0,
+        )
+    }
+
+    fun toggleAlbumPin(bucketId: Long) = viewModelScope.launch {
+        if (bucketId in albumPins.value) dao.removeAlbumPin(bucketId)
+        else dao.addAlbumPin(AlbumPin(bucketId, System.currentTimeMillis()))
+    }
+
+    /** [orderedIds] is the new top-to-bottom order of pins in [scope]. */
+    fun reorderPins(scope: String, orderedIds: List<Long>) = viewModelScope.launch {
+        val now = System.currentTimeMillis()
+        dao.addPins(orderedIds.mapIndexed { i, id -> Pin(id, scope, now + (orderedIds.size - i)) })
+    }
 
     private var refreshJob: Job? = null
     private val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {

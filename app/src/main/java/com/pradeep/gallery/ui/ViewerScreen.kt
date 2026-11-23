@@ -1,6 +1,19 @@
 package com.pradeep.gallery.ui
 
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
+import android.media.AudioManager
 import android.text.format.Formatter
+import android.view.GestureDetector
+import android.view.MotionEvent
+import android.view.View
+import android.view.WindowManager
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
+import kotlin.math.abs
+import kotlin.math.roundToInt
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -84,11 +97,13 @@ fun ViewerScreen(
     startId: Long,
     scope: String,
     onClose: () -> Unit,
+    onEdit: (MediaItem) -> Unit,
 ) {
     val all by vm.items.collectAsStateWithLifecycle()
+    val ext by vm.externalItem.collectAsStateWithLifecycle()
     val pins by vm.pins.collectAsStateWithLifecycle()
     val favs by vm.favorites.collectAsStateWithLifecycle()
-    val byId = remember(all) { all.associateBy { it.id } }
+    val byId = remember(all, ext) { all.associateBy { it.id } + (ext?.let { mapOf(it.id to it) } ?: emptyMap()) }
     val list = remember(ids, byId) { ids.mapNotNull { byId[it] } }
 
     if (list.isEmpty()) {
@@ -104,6 +119,7 @@ fun ViewerScreen(
     val current = list[pager.currentPage.coerceIn(0, list.lastIndex)]
     val isPinned = pins.any { it.mediaId == current.id && it.scope == scope }
     val isFav = current.id in favs
+    val external = current.id < 0
 
     LaunchedEffect(slideshow, pager.currentPage) {
         if (slideshow) {
@@ -142,6 +158,10 @@ fun ViewerScreen(
                 Box {
                     IconButton({ menu = true }) { Icon(Icons.Filled.MoreVert, "More", tint = Color.White) }
                     DropdownMenu(menu, { menu = false }) {
+                        if (!current.isVideo && !external) DropdownMenuItem(
+                            text = { Text("Rotate / crop") },
+                            onClick = { menu = false; onEdit(current) },
+                        )
                         if (!current.isVideo) DropdownMenuItem(
                             text = { Text("Set as wallpaper / contact") },
                             onClick = { menu = false; actions.setAs(current) },
@@ -156,13 +176,15 @@ fun ViewerScreen(
                     .navigationBarsPadding(),
                 horizontalArrangement = androidx.compose.foundation.layout.Arrangement.SpaceEvenly,
             ) {
-                IconButton({ vm.togglePin(listOf(current.id), scope) }) {
-                    Icon(if (isPinned) Icons.Filled.PushPin else Icons.Outlined.PushPin,
-                        if (isPinned) "Unpin" else "Pin", tint = Color.White)
-                }
-                IconButton({ vm.toggleFavorite(listOf(current.id)) }) {
-                    Icon(if (isFav) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
-                        "Favorite", tint = if (isFav) Color(0xFFFF5A7A) else Color.White)
+                if (!external) {
+                    IconButton({ vm.togglePin(listOf(current.id), scope) }) {
+                        Icon(if (isPinned) Icons.Filled.PushPin else Icons.Outlined.PushPin,
+                            if (isPinned) "Unpin" else "Pin", tint = Color.White)
+                    }
+                    IconButton({ vm.toggleFavorite(listOf(current.id)) }) {
+                        Icon(if (isFav) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
+                            "Favorite", tint = if (isFav) Color(0xFFFF5A7A) else Color.White)
+                    }
                 }
                 IconButton({ actions.share(listOf(current)) }) { Icon(Icons.Filled.Share, "Share", tint = Color.White) }
                 IconButton({ showInfo = true }) { Icon(Icons.Filled.Info, "Details", tint = Color.White) }
@@ -221,6 +243,53 @@ private fun ZoomableImage(item: MediaItem, onTap: () -> Unit) {
     }
 }
 
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
+}
+
+private val SPEEDS = listOf(0.5f, 1f, 1.5f, 2f)
+
+private fun speedLabel(v: Float) = (if (v == v.toInt().toFloat()) v.toInt().toString() else v.toString()) + "x"
+
+/** Swipe up/down on the right half to change volume, on the left half to change brightness. */
+private fun attachGestures(view: View, audio: AudioManager, activity: Activity?, hud: (String) -> Unit) {
+    val maxVol = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+    var dragging = false
+    var vol = 0f
+    var bright = 0.5f
+    val detector = GestureDetector(view.context, object : GestureDetector.SimpleOnGestureListener() {
+        override fun onDown(e: MotionEvent) = true
+        override fun onScroll(e1: MotionEvent?, e2: MotionEvent, dx: Float, dy: Float): Boolean {
+            val start = e1 ?: return false
+            if (!dragging) {
+                if (abs(dy) < abs(dx) * 1.5f) return false
+                dragging = true
+                vol = audio.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat()
+                bright = activity?.window?.attributes?.screenBrightness?.takeIf { it >= 0f } ?: 0.5f
+            }
+            val delta = dy / view.height.toFloat() // positive when swiping up
+            if (start.x > view.width / 2f) {
+                vol = (vol + delta * maxVol * 1.5f).coerceIn(0f, maxVol.toFloat())
+                audio.setStreamVolume(AudioManager.STREAM_MUSIC, vol.roundToInt(), 0)
+                hud("Volume ${(vol / maxVol * 100).roundToInt()}%")
+            } else {
+                bright = (bright + delta * 1.5f).coerceIn(0.02f, 1f)
+                activity?.window?.let { w -> w.attributes = w.attributes.also { it.screenBrightness = bright } }
+                hud("Brightness ${(bright * 100).roundToInt()}%")
+            }
+            return true
+        }
+    })
+    view.setOnTouchListener { _, ev ->
+        detector.onTouchEvent(ev)
+        val handled = dragging
+        if (ev.actionMasked == MotionEvent.ACTION_UP || ev.actionMasked == MotionEvent.ACTION_CANCEL) dragging = false
+        handled
+    }
+}
+
 @Composable
 private fun VideoPage(item: MediaItem, active: Boolean) {
     if (!active) {
@@ -231,6 +300,8 @@ private fun VideoPage(item: MediaItem, active: Boolean) {
         return
     }
     val ctx = LocalContext.current
+    val activity = remember(ctx) { ctx.findActivity() }
+    val audio = remember(ctx) { ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val player = remember(item.uri) {
         ExoPlayer.Builder(ctx).build().apply {
@@ -239,15 +310,48 @@ private fun VideoPage(item: MediaItem, active: Boolean) {
             playWhenReady = true
         }
     }
+    var speed by remember(item.uri) { mutableFloatStateOf(1f) }
+    var hud by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(hud) { if (hud != null) { delay(900); hud = null } }
     DisposableEffect(player) {
         val obs = LifecycleEventObserver { _, e -> if (e == Lifecycle.Event.ON_PAUSE) player.pause() }
         lifecycle.addObserver(obs)
-        onDispose { lifecycle.removeObserver(obs); player.release() }
+        onDispose {
+            lifecycle.removeObserver(obs)
+            player.release()
+            activity?.window?.let { w -> w.attributes = w.attributes.also { it.screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE } }
+        }
     }
-    AndroidView(
-        factory = { c -> PlayerView(c).apply { this.player = player; useController = true } },
-        modifier = Modifier.fillMaxSize(),
-    )
+    Box(Modifier.fillMaxSize()) {
+        AndroidView(
+            factory = { c ->
+                PlayerView(c).apply {
+                    this.player = player
+                    useController = true
+                    attachGestures(this, audio, activity) { hud = it }
+                }
+            },
+            modifier = Modifier.fillMaxSize(),
+        )
+        Text(
+            speedLabel(speed), color = Color.White,
+            modifier = Modifier.align(Alignment.CenterEnd).padding(end = 12.dp)
+                .clip(RoundedCornerShape(16.dp)).background(Color.Black.copy(alpha = 0.6f))
+                .clickable {
+                    speed = SPEEDS[(SPEEDS.indexOf(speed) + 1) % SPEEDS.size]
+                    player.setPlaybackSpeed(speed)
+                    hud = "Speed ${speedLabel(speed)}"
+                }
+                .padding(horizontal = 12.dp, vertical = 6.dp),
+        )
+        hud?.let {
+            Text(
+                it, color = Color.White,
+                modifier = Modifier.align(Alignment.Center).clip(RoundedCornerShape(12.dp))
+                    .background(Color.Black.copy(alpha = 0.65f)).padding(horizontal = 16.dp, vertical = 8.dp),
+            )
+        }
+    }
 }
 
 @Composable

@@ -15,7 +15,10 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.material3.Button
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -36,6 +39,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.pradeep.gallery.data.MediaItem
 import com.pradeep.gallery.ui.DuplicatesScreen
+import com.pradeep.gallery.ui.EditorScreen
 import com.pradeep.gallery.ui.GridScreen
 import com.pradeep.gallery.ui.HomeScreen
 import com.pradeep.gallery.ui.MapScreen
@@ -47,9 +51,20 @@ import com.pradeep.gallery.ui.rememberActions
 class MainActivity : ComponentActivity() {
     private val vm: GalleryViewModel by viewModels()
 
+    /** "Open with" from another app: show that single photo/video in the viewer. */
+    private fun handleViewIntent(i: android.content.Intent?) {
+        if (i?.action == android.content.Intent.ACTION_VIEW) i.data?.let { vm.openExternal(it, i.type) }
+    }
+
+    override fun onNewIntent(intent: android.content.Intent) {
+        super.onNewIntent(intent)
+        handleViewIntent(intent)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        handleViewIntent(intent)
         setContent { PinGalleryTheme { PermissionGate(vm) } }
     }
 }
@@ -93,17 +108,23 @@ private sealed interface Screen {
     data object Duplicates : Screen
     data object Map : Screen
     data object Trash : Screen
+    data class Editor(val id: Long) : Screen
 }
 
 @Composable
 private fun GalleryApp(vm: GalleryViewModel) {
-    val actions = rememberActions(vm)
+    val snackbar = remember { SnackbarHostState() }
+    val actions = rememberActions(vm, snackbar)
     val items by vm.items.collectAsStateWithLifecycle()
+    val external by vm.externalItem.collectAsStateWithLifecycle()
     var tab by rememberSaveable { mutableIntStateOf(0) }
     val stack = remember { mutableStateListOf<Screen>() }
     fun push(s: Screen) { stack.add(s) }
     fun pop() { if (stack.isNotEmpty()) stack.removeAt(stack.lastIndex) }
     BackHandler(stack.isNotEmpty()) { pop() }
+    LaunchedEffect(external) {
+        if (external != null) push(Screen.Viewer(listOf(-1L), -1L, "external"))
+    }
 
     // Home stays composed underneath so scroll position and selection survive opening the viewer.
     Box(Modifier.fillMaxSize()) {
@@ -127,7 +148,15 @@ private fun GalleryApp(vm: GalleryViewModel) {
                             onOpen = { list, item -> push(Screen.Viewer(list.map { it.id }, item.id, screen.bucketId.toString())) },
                             onBack = ::pop, searchable = true, filterable = true,
                         )
-                        is Screen.Viewer -> ViewerScreen(vm, actions, screen.ids, screen.startId, screen.scope, ::pop)
+                        is Screen.Viewer -> ViewerScreen(
+                            vm, actions, screen.ids, screen.startId, screen.scope, ::pop,
+                            onEdit = { push(Screen.Editor(it.id)) },
+                        )
+                        is Screen.Editor -> {
+                            val target = items.firstOrNull { it.id == screen.id }
+                            if (target == null) LaunchedEffect(Unit) { pop() }
+                            else EditorScreen(target, onClose = ::pop, onSaved = { vm.refresh(); pop() })
+                        }
                         Screen.Duplicates -> DuplicatesScreen(vm, actions, ::pop)
                         Screen.Map -> MapScreen(vm, onOpen = { m: MediaItem -> push(Screen.Viewer(listOf(m.id), m.id, "map")) }, onBack = ::pop)
                         Screen.Trash -> TrashScreen(vm, actions, ::pop)
@@ -135,5 +164,9 @@ private fun GalleryApp(vm: GalleryViewModel) {
                 }
             }
         }
+        SnackbarHost(
+            snackbar,
+            Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 72.dp),
+        )
     }
 }

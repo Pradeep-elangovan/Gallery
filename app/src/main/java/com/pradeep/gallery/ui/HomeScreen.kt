@@ -1,6 +1,21 @@
 package com.pradeep.gallery.ui
 
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.filled.PushPin
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Switch
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.aspectRatio
@@ -56,6 +71,8 @@ fun HomeScreen(
 ) {
     val items by vm.items.collectAsStateWithLifecycle()
     val favorites by vm.favorites.collectAsStateWithLifecycle()
+    var settings by remember { mutableStateOf(false) }
+    if (settings) SettingsDialog(vm) { settings = false }
     Scaffold(
         bottomBar = {
             NavigationBar {
@@ -78,9 +95,10 @@ fun HomeScreen(
                         DropdownMenuItem({ Text("Duplicates") }, { dismiss(); onDuplicates() })
                         DropdownMenuItem({ Text("Map") }, { dismiss(); onMap() })
                         DropdownMenuItem({ Text("Recycle bin") }, { dismiss(); onTrash() })
+                        DropdownMenuItem({ Text("Settings") }, { dismiss(); settings = true })
                     },
                 )
-                1 -> AlbumsTab(items, onAlbum)
+                1 -> AlbumsTab(vm, items, onAlbum)
                 else -> GridScreen(
                     vm, actions, "Favorites", items.filter { it.id in favorites }, "favorites",
                     onOpen = { list, item -> onOpen(list, item, "favorites") },
@@ -90,10 +108,16 @@ fun HomeScreen(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
-private fun AlbumsTab(items: List<MediaItem>, onAlbum: (Long, String) -> Unit) {
-    val albums = remember(items) { buildAlbums(items) }
+private fun AlbumsTab(vm: GalleryViewModel, items: List<MediaItem>, onAlbum: (Long, String) -> Unit) {
+    val albumPins by vm.albumPins.collectAsStateWithLifecycle()
+    val albums = remember(items, albumPins) {
+        val all = buildAlbums(items)
+        all.filter { it.bucketId in albumPins }.sortedByDescending { albumPins[it.bucketId] } +
+            all.filter { it.bucketId !in albumPins }
+    }
+    var menuFor by remember { mutableStateOf<Long?>(null) }
     Column(Modifier.fillMaxSize()) {
         TopAppBar(title = { Text("Albums") })
         if (albums.isEmpty()) {
@@ -106,18 +130,70 @@ private fun AlbumsTab(items: List<MediaItem>, onAlbum: (Long, String) -> Unit) {
                 verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(12.dp),
             ) {
                 items(albums, key = { it.bucketId }) { a ->
-                    Column(Modifier.clickable { onAlbum(a.bucketId, a.name) }) {
-                        AsyncImage(
-                            model = a.cover.uri, contentDescription = a.name, contentScale = ContentScale.Crop,
-                            modifier = Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(14.dp)),
-                        )
-                        Text(a.name, style = MaterialTheme.typography.titleSmall, maxLines = 1,
-                            modifier = Modifier.padding(top = 6.dp))
-                        Text("${a.count}", style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    val pinned = a.bucketId in albumPins
+                    Box {
+                        Column(Modifier.combinedClickable(
+                            onClick = { onAlbum(a.bucketId, a.name) },
+                            onLongClick = { menuFor = a.bucketId },
+                        )) {
+                            Box {
+                                AsyncImage(
+                                    model = a.cover.uri, contentDescription = a.name, contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(14.dp)),
+                                )
+                                if (pinned) {
+                                    Icon(
+                                        Icons.Filled.PushPin, "Pinned", tint = Color.White,
+                                        modifier = Modifier.align(Alignment.TopEnd).padding(6.dp).size(24.dp)
+                                            .background(MaterialTheme.colorScheme.primary, CircleShape).padding(4.dp),
+                                    )
+                                }
+                            }
+                            Text(a.name, style = MaterialTheme.typography.titleSmall, maxLines = 1,
+                                modifier = Modifier.padding(top = 6.dp))
+                            Text("${a.count}", style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        DropdownMenu(menuFor == a.bucketId, { menuFor = null }) {
+                            DropdownMenuItem(
+                                text = { Text(if (pinned) "Unpin album" else "Pin album to top") },
+                                onClick = { vm.toggleAlbumPin(a.bucketId); menuFor = null },
+                            )
+                        }
                     }
                 }
             }
         }
     }
+}
+
+@Composable
+private fun SettingsDialog(vm: GalleryViewModel, onDismiss: () -> Unit) {
+    val strip by vm.stripLocation.collectAsStateWithLifecycle()
+    val limit by vm.pinnedLimit.collectAsStateWithLifecycle()
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        confirmButton = { TextButton(onDismiss) { Text("Done") } },
+        title = { Text("Settings") },
+        text = {
+            Column {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Remove location when sharing")
+                        Text("Shares photos without GPS data", style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Switch(strip, { vm.setStripLocation(it) })
+                }
+                Text("Pinned items shown before \"Show all\"", Modifier.padding(top = 16.dp),
+                    style = MaterialTheme.typography.titleSmall)
+                listOf(6 to "6", 12 to "12", 24 to "24", 0 to "All").forEach { (v, label) ->
+                    Row(Modifier.fillMaxWidth().clickable { vm.setPinnedLimit(v) }, verticalAlignment = Alignment.CenterVertically) {
+                        RadioButton(limit == v, { vm.setPinnedLimit(v) })
+                        Text(label)
+                    }
+                }
+            }
+        },
+    )
 }

@@ -45,6 +45,7 @@ import com.pradeep.gallery.data.MediaItem
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.size
 
 /**
  * A grid with its own top bar, search/sort/filter and multi-select (pin, favorite, share, delete).
@@ -71,6 +72,9 @@ fun GridScreen(
     var filter by remember { mutableStateOf(TypeFilter.ALL) }
     var query by remember { mutableStateOf("") }
     var searching by remember { mutableStateOf(false) }
+    var favOnly by remember { mutableStateOf(false) }
+    var reorder by remember { mutableStateOf(false) }
+    val pinnedLimit by vm.pinnedLimit.collectAsStateWithLifecycle()
     var selected by remember { mutableStateOf<Set<Long>>(emptySet()) }
     var sortMenu by remember { mutableStateOf(false) }
     var moreMenu by remember { mutableStateOf(false) }
@@ -78,9 +82,10 @@ fun GridScreen(
     val pinnedAt = remember(pins, scope) {
         pins.filter { it.scope == scope }.associate { it.mediaId to it.pinnedAt }
     }
-    val visible = remember(items, query, filter) {
+    val visible = remember(items, query, filter, favOnly, favorites) {
         items.filter {
-            (filter == TypeFilter.ALL || (filter == TypeFilter.VIDEOS) == it.isVideo) &&
+            (!favOnly || it.id in favorites) &&
+                (filter == TypeFilter.ALL || (filter == TypeFilter.VIDEOS) == it.isVideo) &&
                 (query.isBlank() || it.name.contains(query, true) || it.bucket.contains(query, true))
         }
     }
@@ -158,6 +163,10 @@ fun GridScreen(
                         FilterChip(selected = filter == f, onClick = { filter = f }, label = { Text(f.label) })
                         Spacer(Modifier.width(8.dp))
                     }
+                    FilterChip(
+                        selected = favOnly, onClick = { favOnly = !favOnly }, label = { Text("Favorites") },
+                        leadingIcon = { Icon(Icons.Filled.Favorite, null, Modifier.size(16.dp)) },
+                    )
                 }
             }
         }
@@ -177,7 +186,16 @@ fun GridScreen(
                     else onOpen(ordered, item)
                 },
                 onLongPress = { item -> selected = selected + item.id },
+                pinnedLimit = pinnedLimit,
+                onReorderPins = { reorder = true },
             )
         }
+    }
+    if (reorder) {
+        PinReorderDialog(
+            items = pinned,
+            onDone = { ids -> vm.reorderPins(scope, ids); reorder = false },
+            onDismiss = { reorder = false },
+        )
     }
 }
