@@ -166,6 +166,10 @@ fun ViewerScreen(
                             text = { Text("Set as wallpaper / contact") },
                             onClick = { menu = false; actions.setAs(current) },
                         )
+                        if (!current.isVideo) DropdownMenuItem(
+                            text = { Text("Print") },
+                            onClick = { menu = false; actions.print(listOf(current)) },
+                        )
                         DropdownMenuItem(text = { Text("Edit with…") }, onClick = { menu = false; actions.edit(current) })
                     }
                 }

@@ -15,6 +15,7 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Print
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SelectAll
@@ -78,6 +79,7 @@ fun GridScreen(
     var selected by remember { mutableStateOf<Set<Long>>(emptySet()) }
     var sortMenu by remember { mutableStateOf(false) }
     var moreMenu by remember { mutableStateOf(false) }
+    var selMenu by remember { mutableStateOf(false) }
 
     val pinnedAt = remember(pins, scope) {
         pins.filter { it.scope == scope }.associate { it.mediaId to it.pinnedAt }
@@ -106,7 +108,6 @@ fun GridScreen(
                     IconButton({ selected = emptySet() }) { Icon(Icons.Filled.Close, "Clear selection") }
                 },
                 actions = {
-                    IconButton({ selected = ordered.map { it.id }.toSet() }) { Icon(Icons.Filled.SelectAll, "Select all") }
                     IconButton({ vm.togglePin(selected, scope); selected = emptySet() }) {
                         Icon(if (allPinned) Icons.Outlined.PushPin else Icons.Filled.PushPin, if (allPinned) "Unpin" else "Pin")
                     }
@@ -116,6 +117,21 @@ fun GridScreen(
                     }
                     IconButton({ actions.share(selectedItems) }) { Icon(Icons.Filled.Share, "Share") }
                     IconButton({ actions.trash(selectedItems) { selected = emptySet() } }) { Icon(Icons.Filled.Delete, "Delete") }
+                    Box {
+                        IconButton({ selMenu = true }) { Icon(Icons.Filled.MoreVert, "More") }
+                        DropdownMenu(selMenu, { selMenu = false }) {
+                            DropdownMenuItem(
+                                text = { Text("Select all") },
+                                leadingIcon = { Icon(Icons.Filled.SelectAll, null) },
+                                onClick = { selMenu = false; selected = ordered.map { it.id }.toSet() },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Print") },
+                                leadingIcon = { Icon(Icons.Filled.Print, null) },
+                                onClick = { selMenu = false; actions.print(selectedItems) },
+                            )
+                        }
+                    }
                 },
             )
         } else {

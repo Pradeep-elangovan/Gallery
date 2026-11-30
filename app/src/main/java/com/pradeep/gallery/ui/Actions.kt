@@ -127,6 +127,19 @@ class MediaActions(
         start(Intent.createChooser(intent, "Share").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
     }
 
+    /** Prints photos (videos are skipped) through Android's print dialog, which can also save a PDF. */
+    fun print(items: List<MediaItem>) {
+        val photos = items.filter { !it.isVideo }
+        if (photos.isEmpty()) {
+            Toast.makeText(ctx, "Only photos can be printed", Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (photos.size < items.size) Toast.makeText(ctx, "Videos were skipped", Toast.LENGTH_SHORT).show()
+        try { printPhotos(ctx, photos) } catch (_: Exception) {
+            Toast.makeText(ctx, "Printing isn't available on this device", Toast.LENGTH_SHORT).show()
+        }
+    }
+
     fun setAs(item: MediaItem) {
         val intent = Intent(Intent.ACTION_ATTACH_DATA).apply {
             setDataAndType(item.uri, item.mime.ifBlank { "image/*" })
