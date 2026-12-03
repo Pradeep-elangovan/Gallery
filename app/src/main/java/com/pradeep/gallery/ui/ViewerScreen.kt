@@ -134,7 +134,7 @@ fun ViewerScreen(
     Box(Modifier.fillMaxSize().background(Color.Black)) {
         HorizontalPager(pager, Modifier.fillMaxSize(), beyondViewportPageCount = 1, key = { list[it].id }) { page ->
             val item = list[page]
-            if (item.isVideo) VideoPage(item, active = pager.currentPage == page)
+            if (item.isVideo) VideoPage(item, active = pager.currentPage == page, barBelow = chrome)
             else ZoomableImage(item, onTap = { chrome = !chrome; if (slideshow) slideshow = false })
         }
 
@@ -295,7 +295,7 @@ private fun attachGestures(view: View, audio: AudioManager, activity: Activity?,
 }
 
 @Composable
-private fun VideoPage(item: MediaItem, active: Boolean) {
+private fun VideoPage(item: MediaItem, active: Boolean, barBelow: Boolean) {
     if (!active) {
         AsyncImage(
             model = item.uri, contentDescription = item.name, contentScale = ContentScale.Fit,
@@ -335,7 +335,8 @@ private fun VideoPage(item: MediaItem, active: Boolean) {
                     attachGestures(this, audio, activity) { hud = it }
                 }
             },
-            modifier = Modifier.fillMaxSize(),
+            // Keep the player's own seek bar above the viewer's action bar (48dp tall) and the system navigation bar.
+            modifier = Modifier.fillMaxSize().navigationBarsPadding().padding(bottom = if (barBelow) 48.dp else 0.dp),
         )
         Text(
             speedLabel(speed), color = Color.White,
