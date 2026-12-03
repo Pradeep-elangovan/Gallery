@@ -176,6 +176,9 @@ fun MediaGrid(
     val scope = rememberCoroutineScope()
     val currentEntries by rememberUpdatedState(entries)
     val currentLong by rememberUpdatedState(onLongPress)
+    // A long-press ends with a finger-up that the thumbnail also sees as a tap; ignore that one tap so the
+    // item that was just selected isn't immediately deselected again.
+    val suppressTap = remember { BooleanArray(1) }
 
     fun hit(pos: Offset): MediaItem? {
         val info = state.layoutInfo.visibleItemsInfo.firstOrNull {
@@ -191,7 +194,11 @@ fun MediaGrid(
             state = state,
             modifier = Modifier.fillMaxSize().pointerInput(Unit) {
                 detectDragGesturesAfterLongPress(
-                    onDragStart = { off -> hit(off)?.let { currentLong(it) } },
+                    onDragStart = { off ->
+                        hit(off)?.let { suppressTap[0] = true; currentLong(it) }
+                    },
+                    onDragEnd = { suppressTap[0] = false },
+                    onDragCancel = { suppressTap[0] = false },
                     onDrag = { change, _ ->
                         change.consume()
                         hit(change.position)?.let { currentLong(it) }
@@ -215,7 +222,7 @@ fun MediaGrid(
                     is Entry.Media -> Thumb(
                         e.item, pinned = e.pinned, fav = e.item.id in favorites,
                         selected = e.item.id in selected, selecting = selecting,
-                        onTap = { onTap(e.item) },
+                        onTap = { if (!suppressTap[0]) onTap(e.item) },
                     )
                 }
             }
