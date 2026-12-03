@@ -8,9 +8,10 @@ import coil.decode.VideoFrameDecoder
 import coil.memory.MemoryCache
 import com.pradeep.gallery.data.AppDb
 import com.pradeep.gallery.data.MIGRATION_1_2
+import com.pradeep.gallery.data.MIGRATION_2_3
 
 class PinGalleryApp : Application(), ImageLoaderFactory {
-    val db: AppDb by lazy { Room.databaseBuilder(this, AppDb::class.java, "pingallery.db").addMigrations(MIGRATION_1_2).build() }
+    val db: AppDb by lazy { Room.databaseBuilder(this, AppDb::class.java, "pingallery.db").addMigrations(MIGRATION_1_2, MIGRATION_2_3).build() }
 
     override fun newImageLoader(): ImageLoader =
         ImageLoader.Builder(this)

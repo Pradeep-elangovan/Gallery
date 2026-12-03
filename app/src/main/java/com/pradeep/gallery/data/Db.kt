@@ -20,6 +20,10 @@ data class Pin(val mediaId: Long, val scope: String, val pinnedAt: Long)
 @Entity(tableName = "album_pins")
 data class AlbumPin(@PrimaryKey val bucketId: Long, val pinnedAt: Long)
 
+/** Remembers what a duplicate scan computed for a photo so later scans can skip it. */
+@Entity(tableName = "scan_cache")
+data class ScanCache(@PrimaryKey val mediaId: Long, val size: Long, val md5: String?, val dhash: Long?)
+
 @Entity(tableName = "favorites")
 data class Favorite(@PrimaryKey val mediaId: Long)
 
@@ -36,6 +40,15 @@ interface GalleryDao {
 
     @Query("DELETE FROM album_pins WHERE bucketId = :bucketId")
     suspend fun removeAlbumPin(bucketId: Long)
+
+    @Query("SELECT * FROM scan_cache")
+    suspend fun allScanCache(): List<ScanCache>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertScanCache(rows: List<ScanCache>)
+
+    @Query("DELETE FROM scan_cache WHERE mediaId IN (:ids)")
+    suspend fun removeScanCache(ids: List<Long>)
 
     @Query("SELECT mediaId FROM favorites")
     fun favorites(): Flow<List<Long>>
@@ -56,7 +69,7 @@ interface GalleryDao {
     suspend fun removeFavorites(ids: List<Long>)
 }
 
-@Database(entities = [Pin::class, Favorite::class, AlbumPin::class], version = 2, exportSchema = false)
+@Database(entities = [Pin::class, Favorite::class, AlbumPin::class, ScanCache::class], version = 3, exportSchema = false)
 abstract class AppDb : RoomDatabase() {
     abstract fun dao(): GalleryDao
 }
@@ -64,5 +77,11 @@ abstract class AppDb : RoomDatabase() {
 val MIGRATION_1_2 = object : androidx.room.migration.Migration(1, 2) {
     override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
         db.execSQL("CREATE TABLE IF NOT EXISTS `album_pins` (`bucketId` INTEGER NOT NULL, `pinnedAt` INTEGER NOT NULL, PRIMARY KEY(`bucketId`))")
+    }
+}
+
+val MIGRATION_2_3 = object : androidx.room.migration.Migration(2, 3) {
+    override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+        db.execSQL("CREATE TABLE IF NOT EXISTS `scan_cache` (`mediaId` INTEGER NOT NULL, `size` INTEGER NOT NULL, `md5` TEXT, `dhash` INTEGER, PRIMARY KEY(`mediaId`))")
     }
 }

@@ -22,6 +22,8 @@ import androidx.compose.material.icons.filled.DeleteForever
 import androidx.compose.material.icons.filled.RestoreFromTrash
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -37,6 +39,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -106,45 +111,133 @@ fun TrashScreen(vm: GalleryViewModel, actions: MediaActions, onBack: () -> Unit)
 
 // ---------------------------------------------------------------- Duplicates
 
+private fun fmtScanDate(ms: Long): String =
+    java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.MEDIUM, java.text.DateFormat.SHORT).format(java.util.Date(ms))
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun DuplicatesScreen(vm: GalleryViewModel, actions: MediaActions, onBack: () -> Unit) {
     val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
     val items by vm.items.collectAsStateWithLifecycle()
+    val lastExact by vm.lastScanExact.collectAsStateWithLifecycle()
+    val lastSimilar by vm.lastScanSimilar.collectAsStateWithLifecycle()
     var similar by remember { mutableStateOf(false) }
+    var scanning by remember { mutableStateOf(false) }
+    var progress by remember { mutableStateOf(0 to 0) }
     var groups by remember { mutableStateOf<List<List<MediaItem>>?>(null) }
+    var scanLabel by remember { mutableStateOf("") }
     var selected by remember { mutableStateOf<Set<Long>>(emptySet()) }
-    // Re-runs when the mode changes and whenever the library changes (e.g. after deleting).
-    LaunchedEffect(similar, items) {
-        groups = null
-        val found = if (similar) MediaRepo.findSimilar(ctx, items) else MediaRepo.findDuplicates(ctx, items)
-        groups = found
-        // Default: keep the first (for similar: the largest file) of every group, select the rest.
-        selected = found.flatMap { it.drop(1) }.map { it.id }.toSet()
+    var job by remember { mutableStateOf<Job?>(null) }
+    val last = if (similar) lastSimilar else lastExact
+
+    fun reset() { job?.cancel(); scanning = false; groups = null; selected = emptySet() }
+
+    fun startScan(full: Boolean) {
+        job?.cancel()
+        scanning = true; groups = null; progress = 0 to 0
+        val mode = similar
+        val prev = last
+        val startedAt = System.currentTimeMillis()
+        job = scope.launch {
+            try {
+                val cache = vm.loadHashCache()
+                val pool = if (mode) items.filter { !it.isVideo } else items
+                // "New only": photos that arrived after the previous scan, compared against everything remembered.
+                val focus = if (full || prev == 0L) null else pool.filter { it.added > prev }.map { it.id }.toSet()
+                val found = if (mode) MediaRepo.findSimilar(ctx, items, cache, focus, { a, b -> progress = a to b })
+                else MediaRepo.findDuplicates(ctx, items, cache, focus) { a, b -> progress = a to b }
+                vm.saveHashCache(cache)
+                vm.setLastScan(mode, startedAt)
+                groups = found
+                // Default: keep the first (for similar: the largest file) of every group, select the rest.
+                selected = found.flatMap { it.drop(1) }.map { it.id }.toSet()
+                scanLabel = if (focus == null) "Whole gallery" else "${focus.size} new photos checked"
+            } finally {
+                scanning = false
+            }
+        }
     }
-    BackHandler { onBack() }
+
+    BackHandler { job?.cancel(); onBack() }
+    val present = remember(items) { items.map { it.id }.toSet() }
+    // Items deleted after the scan disappear from the results instead of triggering a rescan.
+    val shown = remember(groups, present) {
+        groups?.map { g -> g.filter { it.id in present } }?.filter { it.size > 1 }
+    }
     val doomed = remember(selected, items) { items.filter { it.id in selected } }
+
     Column(Modifier.fillMaxSize()) {
         TopAppBar(
             title = { Text("Duplicates") },
-            navigationIcon = { IconButton(onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") } },
+            navigationIcon = { IconButton({ job?.cancel(); onBack() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") } },
         )
         Row(Modifier.padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FilterChip(!similar, { similar = false }, { Text("Exact copies") })
-            FilterChip(similar, { similar = true }, { Text("Similar photos") })
+            FilterChip(!similar, { if (similar) { similar = false; reset() } }, { Text("Exact copies") })
+            FilterChip(similar, { if (!similar) { similar = true; reset() } }, { Text("Similar photos") })
         }
-        val g = groups
+        val g = shown
         when {
-            g == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Text(if (similar) "Comparing ${items.count { !it.isVideo }} photos…" else "Scanning ${items.size} items…")
+            scanning -> Column(
+                Modifier.fillMaxSize().padding(24.dp),
+                verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                val (done, total) = progress
+                if (total > 0) LinearProgressIndicator(progress = { done.toFloat() / total }, Modifier.fillMaxWidth())
+                else LinearProgressIndicator(Modifier.fillMaxWidth())
+                Text(
+                    if (total > 0) "Checking $done of $total" else "Preparing…",
+                    Modifier.padding(top = 12.dp),
+                )
+                TextButton({ reset() }) { Text("Cancel") }
             }
-            g.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            g == null -> {
+                // Start panel: first scan covers everything; later scans can be limited to new photos.
+                val pool = if (similar) items.filter { !it.isVideo } else items
+                val newCount = if (last == 0L) 0 else pool.count { it.added > last }
+                Column(Modifier.fillMaxSize().padding(24.dp), verticalArrangement = Arrangement.Center) {
+                    if (last == 0L) {
+                        Text("No scan yet", style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            "The first scan checks your whole gallery (${pool.size} items). Later scans can check only new photos.",
+                            Modifier.padding(vertical = 8.dp), color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Button({ startScan(true) }, Modifier.fillMaxWidth()) { Text("Scan whole gallery") }
+                    } else {
+                        Text("Last scan", style = MaterialTheme.typography.titleMedium)
+                        Text(fmtScanDate(last), Modifier.padding(bottom = 12.dp))
+                        Button({ startScan(false) }, Modifier.fillMaxWidth(), enabled = newCount > 0) {
+                            Text(if (newCount > 0) "Scan new photos only ($newCount)" else "No new photos since last scan")
+                        }
+                        OutlinedButton({ startScan(true) }, Modifier.fillMaxWidth().padding(top = 8.dp)) {
+                            Text("Scan whole gallery again")
+                        }
+                        Text(
+                            "Photos checked before are remembered, so even a full rescan is faster than the first one.",
+                            Modifier.padding(top = 8.dp), style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+            g.isEmpty() -> Column(
+                Modifier.fillMaxSize().padding(24.dp),
+                verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
                 Text(
                     if (similar) "No similar photos found" else "No exact copies found.\nTry \"Similar photos\" for resized or re-saved copies.",
                     textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                 )
+                Text("$scanLabel · ${fmtScanDate(last)}", Modifier.padding(top = 8.dp),
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                TextButton({ groups = null }) { Text("Scan again") }
             }
             else -> {
+                Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("$scanLabel · ${fmtScanDate(last)}", Modifier.weight(1f),
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    TextButton({ groups = null }) { Text("Scan again") }
+                }
                 LazyColumn(Modifier.weight(1f), contentPadding = androidx.compose.foundation.layout.PaddingValues(12.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp)) {
                     items(g) { group ->

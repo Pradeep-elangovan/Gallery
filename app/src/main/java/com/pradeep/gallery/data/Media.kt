@@ -28,6 +28,8 @@ data class MediaItem(
     val durationMs: Long,
     val width: Int,
     val height: Int,
+    /** When the file arrived on the device (MediaStore DATE_ADDED), in millis. */
+    val added: Long = 0L,
 )
 
 data class Album(val bucketId: Long, val name: String, val count: Int, val cover: MediaItem)
@@ -116,25 +118,50 @@ object MediaRepo {
                     durationMs = c.getLong(iDur),
                     width = c.getInt(iW),
                     height = c.getInt(iH),
+                    added = c.getLong(iAdded) * 1000,
                 )
             }
         }
         out.sortedByDescending { it.date }
     }
 
-    /** Groups of byte-identical files. Cheap size filter first, then full MD5 within same-size groups. */
-    suspend fun findDuplicates(ctx: Context, items: List<MediaItem>): List<List<MediaItem>> =
-        withContext(Dispatchers.IO) {
-            items.filter { it.size > 0 }
-                .groupBy { it.size }
-                .values.filter { it.size > 1 }
-                .flatMap { sameSize ->
-                    sameSize.groupBy { md5(ctx, it.uri) }
-                        .filterKeys { it != null }
-                        .values.filter { it.size > 1 }
-                }
-                .sortedByDescending { it.first().size * it.size }
-        }
+    /** Hashes remembered between scans, so only new photos have to be read again. */
+    class HashCache(initial: List<ScanCache>) {
+        private val map = initial.associateBy { it.mediaId }.toMutableMap()
+        private val dirty = mutableSetOf<Long>()
+        fun md5(id: Long, size: Long) = map[id]?.takeIf { it.size == size }?.md5
+        fun dhash(id: Long, size: Long) = map[id]?.takeIf { it.size == size }?.dhash
+        private fun entry(id: Long, size: Long) = map[id]?.takeIf { it.size == size } ?: ScanCache(id, size, null, null)
+        fun putMd5(id: Long, size: Long, v: String) { map[id] = entry(id, size).copy(md5 = v); dirty += id }
+        fun putDhash(id: Long, size: Long, v: Long) { map[id] = entry(id, size).copy(dhash = v); dirty += id }
+        fun changed(): List<ScanCache> = dirty.mapNotNull { map[it] }
+    }
+
+    /**
+     * Groups of byte-identical files. With [focus] set, only groups containing at least one of those ids are
+     * returned (and only same-size candidates involving them are hashed), which makes "new photos only" scans quick.
+     */
+    suspend fun findDuplicates(
+        ctx: Context, items: List<MediaItem>, cache: HashCache, focus: Set<Long>?,
+        progress: (done: Int, total: Int) -> Unit = { _, _ -> },
+    ): List<List<MediaItem>> = withContext(Dispatchers.IO) {
+        val candidates = items.filter { it.size > 0 }
+            .groupBy { it.size }
+            .values.filter { g -> g.size > 1 && (focus == null || g.any { it.id in focus }) }
+        val total = candidates.sumOf { it.size }
+        var done = 0
+        candidates
+            .flatMap { sameSize ->
+                sameSize.groupBy { m ->
+                    coroutineContext.ensureActive()
+                    val h = cache.md5(m.id, m.size) ?: md5(ctx, m.uri)?.also { cache.putMd5(m.id, m.size, it) }
+                    if (++done % 10 == 0) progress(done, total)
+                    h
+                }.filterKeys { it != null }
+                    .values.filter { g -> g.size > 1 && (focus == null || g.any { it.id in focus }) }
+            }
+            .sortedByDescending { it.first().size * it.size }
+    }
 
     private fun md5(ctx: Context, uri: Uri): String? {
         return try {
@@ -157,37 +184,43 @@ object MediaRepo {
     /**
      * Near-duplicates (resized, re-compressed, re-saved copies, bursts) via a 64-bit difference hash of a
      * small thumbnail. Photos whose hashes differ by at most [maxDistance] bits end up in the same group.
+     * With [focus] set, only pairs involving at least one of those ids are compared.
      */
-    suspend fun findSimilar(ctx: Context, items: List<MediaItem>, maxDistance: Int = 5): List<List<MediaItem>> =
-        withContext(Dispatchers.IO) {
-            val photos = items.filter { !it.isVideo }
-            val hashes = LongArray(photos.size)
-            val ok = BooleanArray(photos.size)
-            photos.forEachIndexed { i, m ->
-                coroutineContext.ensureActive()
-                dHash(ctx, m.uri)?.let { hashes[i] = it; ok[i] = true }
-            }
-            val parent = IntArray(photos.size) { it }
-            fun find(x: Int): Int {
-                var r = x
-                while (parent[r] != r) { parent[r] = parent[parent[r]]; r = parent[r] }
-                return r
-            }
-            for (i in photos.indices) {
-                if (!ok[i]) continue
-                coroutineContext.ensureActive()
-                for (j in i + 1 until photos.size) {
-                    if (ok[j] && java.lang.Long.bitCount(hashes[i] xor hashes[j]) <= maxDistance) {
-                        parent[find(j)] = find(i)
-                    }
-                }
-            }
-            photos.indices.filter { ok[it] }
-                .groupBy { find(it) }
-                .values.filter { it.size > 1 }
-                .map { g -> g.map { photos[it] }.sortedByDescending { it.size } }
-                .sortedByDescending { it.size }
+    suspend fun findSimilar(
+        ctx: Context, items: List<MediaItem>, cache: HashCache, focus: Set<Long>?,
+        progress: (done: Int, total: Int) -> Unit = { _, _ -> }, maxDistance: Int = 5,
+    ): List<List<MediaItem>> = withContext(Dispatchers.IO) {
+        val photos = items.filter { !it.isVideo }
+        val hashes = LongArray(photos.size)
+        val ok = BooleanArray(photos.size)
+        photos.forEachIndexed { i, m ->
+            coroutineContext.ensureActive()
+            val h = cache.dhash(m.id, m.size) ?: dHash(ctx, m.uri)?.also { cache.putDhash(m.id, m.size, it) }
+            if (h != null) { hashes[i] = h; ok[i] = true }
+            if (i % 10 == 0) progress(i + 1, photos.size)
         }
+        val isFocus = BooleanArray(photos.size) { focus == null || photos[it].id in focus }
+        val parent = IntArray(photos.size) { it }
+        fun find(x: Int): Int {
+            var r = x
+            while (parent[r] != r) { parent[r] = parent[parent[r]]; r = parent[r] }
+            return r
+        }
+        for (i in photos.indices) {
+            if (!ok[i]) continue
+            coroutineContext.ensureActive()
+            for (j in i + 1 until photos.size) {
+                if (ok[j] && (isFocus[i] || isFocus[j]) &&
+                    java.lang.Long.bitCount(hashes[i] xor hashes[j]) <= maxDistance
+                ) parent[find(j)] = find(i)
+            }
+        }
+        photos.indices.filter { ok[it] }
+            .groupBy { find(it) }
+            .values.filter { it.size > 1 }
+            .map { g -> g.map { photos[it] }.sortedByDescending { it.size } }
+            .sortedByDescending { it.size }
+    }
 
     private fun dHash(ctx: Context, uri: Uri): Long? = try {
         val thumb = ctx.contentResolver.loadThumbnail(uri, Size(96, 96), null)

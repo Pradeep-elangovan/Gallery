@@ -15,6 +15,7 @@ import com.pradeep.gallery.data.Favorite
 import com.pradeep.gallery.data.MediaItem
 import com.pradeep.gallery.data.MediaRepo
 import com.pradeep.gallery.data.Pin
+import com.pradeep.gallery.data.ScanCache
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -50,6 +51,20 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
     /** How many pinned items to show before collapsing; 0 means show all. */
     private val _pinnedLimit = MutableStateFlow(prefs.getInt("pinned_limit", 12))
     val pinnedLimit: StateFlow<Int> = _pinnedLimit.asStateFlow()
+
+    private val _lastExact = MutableStateFlow(prefs.getLong("scan_exact_at", 0L))
+    private val _lastSimilar = MutableStateFlow(prefs.getLong("scan_similar_at", 0L))
+    /** When the last duplicate scan of each kind finished (0 = never). */
+    val lastScanExact: StateFlow<Long> = _lastExact.asStateFlow()
+    val lastScanSimilar: StateFlow<Long> = _lastSimilar.asStateFlow()
+
+    fun setLastScan(similar: Boolean, at: Long) {
+        if (similar) { _lastSimilar.value = at; prefs.edit().putLong("scan_similar_at", at).apply() }
+        else { _lastExact.value = at; prefs.edit().putLong("scan_exact_at", at).apply() }
+    }
+
+    suspend fun loadHashCache() = MediaRepo.HashCache(dao.allScanCache())
+    suspend fun saveHashCache(c: MediaRepo.HashCache) = dao.upsertScanCache(c.changed())
 
     fun setStripLocation(v: Boolean) { _stripLocation.value = v; prefs.edit().putBoolean("strip_location", v).apply() }
     fun setPinnedLimit(v: Int) { _pinnedLimit.value = v; prefs.edit().putInt("pinned_limit", v).apply() }
@@ -131,6 +146,7 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
     /** Called after the system confirmed trashing/deleting these items. */
     fun onRemoved(ids: Collection<Long>) = viewModelScope.launch {
         dao.removeAllPinsFor(ids.toList())
+        dao.removeScanCache(ids.toList())
         dao.removeFavorites(ids.toList())
         refresh()
     }
