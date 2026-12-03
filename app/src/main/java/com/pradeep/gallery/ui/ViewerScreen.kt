@@ -22,6 +22,8 @@ import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -43,6 +45,7 @@ import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -158,6 +161,22 @@ fun ViewerScreen(
                 Box {
                     IconButton({ menu = true }) { Icon(Icons.Filled.MoreVert, "More", tint = Color.White) }
                     DropdownMenu(menu, { menu = false }) {
+                        DropdownMenuItem(
+                            text = { Text("Share") },
+                            leadingIcon = { Icon(Icons.Filled.Share, null) },
+                            onClick = { menu = false; actions.share(listOf(current)) },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Details") },
+                            leadingIcon = { Icon(Icons.Filled.Info, null) },
+                            onClick = { menu = false; showInfo = true },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Delete") },
+                            leadingIcon = { Icon(Icons.Filled.Delete, null) },
+                            onClick = { menu = false; actions.trash(listOf(current)) },
+                        )
+                        HorizontalDivider()
                         if (!current.isVideo && !external) DropdownMenuItem(
                             text = { Text("Rotate / crop") },
                             onClick = { menu = false; onEdit(current) },
@@ -190,9 +209,8 @@ fun ViewerScreen(
                             "Favorite", tint = if (isFav) Color(0xFFFF5A7A) else Color.White)
                     }
                 }
-                IconButton({ actions.share(listOf(current)) }) { Icon(Icons.Filled.Share, "Share", tint = Color.White) }
-                IconButton({ showInfo = true }) { Icon(Icons.Filled.Info, "Details", tint = Color.White) }
-                IconButton({ actions.trash(listOf(current)) }) { Icon(Icons.Filled.Delete, "Delete", tint = Color.White) }
+                // Invisible spacers keep Pin and Favorite exactly where they were; nothing tappable sits near the edges.
+                repeat(3) { Spacer(Modifier.size(48.dp)) }
             }
         }
     }
