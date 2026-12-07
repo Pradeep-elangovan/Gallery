@@ -206,10 +206,10 @@ fun MediaGrid(
         val visible = state.layoutInfo.visibleItemsInfo.firstOrNull { it.index == index }
         val fullyVisible = visible != null && visible.offset.y >= 0 && visible.offset.y + visible.size.height <= viewport
         if (!fullyVisible) {
-            state.scrollToItem(index)
-            val info = state.layoutInfo.visibleItemsInfo.firstOrNull { it.index == index }
-            // Put it in the middle of the screen rather than flush against the top edge.
-            if (info != null) state.scrollBy(-(viewport / 2f - info.size.height / 2f))
+            // Glide from where the person started to where they stopped, landing with the photo mid-screen.
+            val cell = state.layoutInfo.visibleItemsInfo
+                .firstOrNull { currentEntries.getOrNull(it.index) is Entry.Media }?.size?.height ?: 300
+            state.animateScrollToItem(index, -(viewport / 2 - cell / 2))
         }
     }
 
