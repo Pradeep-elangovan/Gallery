@@ -124,6 +124,11 @@ fun ViewerScreen(
     val isFav = current.id in favs
     val external = current.id < 0
 
+    // Remember where the person ended up; when the viewer closes, the grid scrolls to that photo.
+    val lastSeen = remember { longArrayOf(-1L) }
+    lastSeen[0] = current.id
+    DisposableEffect(Unit) { onDispose { vm.requestScrollTo(lastSeen[0]) } }
+
     LaunchedEffect(slideshow, pager.currentPage) {
         if (slideshow) {
             chrome = false

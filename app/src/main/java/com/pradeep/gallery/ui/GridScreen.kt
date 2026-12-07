@@ -76,6 +76,7 @@ fun GridScreen(
     var favOnly by remember { mutableStateOf(false) }
     var reorder by remember { mutableStateOf(false) }
     val pinnedLimit by vm.pinnedLimit.collectAsStateWithLifecycle()
+    val scrollRequest by vm.scrollRequest.collectAsStateWithLifecycle()
     var selected by remember { mutableStateOf<Set<Long>>(emptySet()) }
     var sortMenu by remember { mutableStateOf(false) }
     var moreMenu by remember { mutableStateOf(false) }
@@ -204,6 +205,7 @@ fun GridScreen(
                 onLongPress = { item -> selected = selected + item.id },
                 pinnedLimit = pinnedLimit,
                 onReorderPins = { reorder = true },
+                scrollRequest = scrollRequest,
             )
         }
     }

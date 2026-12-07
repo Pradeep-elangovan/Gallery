@@ -14,7 +14,9 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.material3.TextButton
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
+import com.pradeep.gallery.ScrollRequest
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -143,6 +145,7 @@ fun MediaGrid(
     contentPadding: PaddingValues = PaddingValues(0.dp),
     pinnedLimit: Int = 0,
     onReorderPins: (() -> Unit)? = null,
+    scrollRequest: ScrollRequest? = null,
 ) {
     var expanded by remember { mutableStateOf(false) }
     val sections = remember(rest, sort, pinned.isEmpty()) {
@@ -186,6 +189,28 @@ fun MediaGrid(
                 pos.y >= it.offset.y && pos.y < it.offset.y + it.size.height
         } ?: return null
         return (currentEntries.getOrNull(info.index) as? Entry.Media)?.item
+    }
+
+    // When the viewer closes, bring the last photo that was viewed into view (ignore a request made before we existed).
+    val initialNonce = remember { scrollRequest?.nonce }
+    LaunchedEffect(scrollRequest?.nonce) {
+        val req = scrollRequest ?: return@LaunchedEffect
+        if (req.nonce == initialNonce) return@LaunchedEffect
+        var index = currentEntries.indexOfFirst { it is Entry.Media && it.item.id == req.id }
+        if (index < 0) {
+            // It may be hidden in the collapsed part of the pinned section.
+            if (pinned.any { it.id == req.id }) { expanded = true; return@LaunchedEffect }
+            return@LaunchedEffect
+        }
+        val viewport = state.layoutInfo.viewportSize.height
+        val visible = state.layoutInfo.visibleItemsInfo.firstOrNull { it.index == index }
+        val fullyVisible = visible != null && visible.offset.y >= 0 && visible.offset.y + visible.size.height <= viewport
+        if (!fullyVisible) {
+            state.scrollToItem(index)
+            val info = state.layoutInfo.visibleItemsInfo.firstOrNull { it.index == index }
+            // Put it in the middle of the screen rather than flush against the top edge.
+            if (info != null) state.scrollBy(-(viewport / 2f - info.size.height / 2f))
+        }
     }
 
     Box(modifier.fillMaxSize()) {

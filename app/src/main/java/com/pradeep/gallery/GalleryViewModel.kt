@@ -26,6 +26,9 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
+/** Asks the grids to bring [id] into view; [nonce] makes repeated requests for the same photo count as new. */
+data class ScrollRequest(val id: Long, val nonce: Long)
+
 class GalleryViewModel(app: Application) : AndroidViewModel(app) {
     private val dao = (app as PinGalleryApp).db.dao()
 
@@ -102,6 +105,14 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
     fun reorderPins(scope: String, orderedIds: List<Long>) = viewModelScope.launch {
         val now = System.currentTimeMillis()
         dao.addPins(orderedIds.mapIndexed { i, id -> Pin(id, scope, now + (orderedIds.size - i)) })
+    }
+
+    private val _scrollRequest = MutableStateFlow<ScrollRequest?>(null)
+    val scrollRequest: StateFlow<ScrollRequest?> = _scrollRequest.asStateFlow()
+
+    /** Called when the viewer closes, with the last photo the person was looking at. */
+    fun requestScrollTo(id: Long) {
+        if (id >= 0) _scrollRequest.value = ScrollRequest(id, System.nanoTime())
     }
 
     private var refreshJob: Job? = null
